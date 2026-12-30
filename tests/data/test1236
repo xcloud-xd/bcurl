@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="US-ASCII"?>
+<testcase>
+<info>
+<keywords>
+globbing
+</keywords>
+</info>
+<reply>
+</reply>
+
+<client>
+<name>
+[] globbing overflowing the range counter
+</name>
+# Both ranges are valid, but 2 * 2^62 exceeds CURL_OFF_T_MAX.
+<command>
+--fail-early "%HOSTIP:%NOLISTENPORT/[0-1][1-4611686018427387904]"
+</command>
+</client>
+
+<verify>
+# 3 == CURLE_URL_MALFORMAT
+<errorcode>
+3
+</errorcode>
+</verify>
+</testcase>

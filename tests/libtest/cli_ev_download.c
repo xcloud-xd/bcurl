@@ -1,0 +1,11 @@
+// Mirrored from upstream curl: tests/libtest/cli_ev_download.c
+// Upstream license: curl license (see COPYING / LICENSES/). SPDX-License-Identifier: curl
+// Blood counterpart stub: symbol inventory only. Full logic port pending; working tool is root main.blood (bcurl.main).
+// Symbols in upstream file:
+//   EV_DL_MAX_SOCKS
+
+namespace curl.tests.libtest.cli_ev_download
+
+pub fn stub_origin() -> str {
+    "tests/libtest/cli_ev_download.c"
+}

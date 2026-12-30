@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="US-ASCII"?>
+<testcase>
+<info>
+<keywords>
+FILE
+</keywords>
+</info>
+
+# no Server-side
+
+<client>
+<server>
+file
+</server>
+<name>
+file:// upload and resume beyond the end of stdin
+</name>
+<command option="no-include">
+file://localhost%FILE_PWD/%LOGDIR/result%TESTNUMBER.txt -T %LOGDIR/upload%TESTNUMBER.txt
+--next file://localhost%FILE_PWD/%LOGDIR/result%TESTNUMBER.txt -T %LOGDIR/upload%TESTNUMBER.txt -C - --write-out '%{exitcode}\n'
+--next file://localhost%FILE_PWD/%LOGDIR/result%TESTNUMBER.txt -T - -C -
+</command>
+<stdin>
+short
+</stdin>
+<file name="%LOGDIR/upload%TESTNUMBER.txt">
+data
+in
+file
+to
+write
+</file>
+</client>
+
+<verify>
+<stdout>
+0
+</stdout>
+<errorcode>
+36
+</errorcode>
+<file name="%LOGDIR/result%TESTNUMBER.txt">
+data
+in
+file
+to
+write
+</file>
+</verify>
+</testcase>
