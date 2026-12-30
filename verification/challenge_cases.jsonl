@@ -1,0 +1,5 @@
+{"input": "-d zz http://127.0.0.1:8791/echo"}
+{"input": "http://127.0.0.1:8791/status/404"}
+{"input": "-HX-Test:ba http://127.0.0.1:8791/echo"}
+{"input": "-w %{http_code} http://127.0.0.1:8791/hello"}
+{"input": "-s http://127.0.0.1:8791/hello"}

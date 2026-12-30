@@ -1,0 +1,9 @@
+{"id":"case-1","input":"http://127.0.0.1:8791/hello","args":[],"expected":"hello bcurl\n","exit_code":0}
+{"id":"case-2","input":"-d bodydata http://127.0.0.1:8791/echo","args":[],"expected":"body=bodydata\nct=application/x-www-form-urlencoded\nauth=\nx-test=\nmethod=POST\n","exit_code":0}
+{"id":"case-3","input":"-f http://127.0.0.1:8791/status/404","args":[],"expected":"","exit_code":22}
+{"id":"case-4","input":"-L http://127.0.0.1:8791/redir","args":[],"expected":"hello bcurl\n","exit_code":0}
+{"id":"case-5","input":"-u alice:secret http://127.0.0.1:8791/hello","args":[],"expected":"hello bcurl\n","exit_code":0}
+{"id":"case-6","input":"127.0.0.1:8791/hello","args":[],"expected":"hello bcurl\n","exit_code":0}
+{"id":"case-7","input":"-X PUT -d zz http://127.0.0.1:8791/echo","args":[],"expected":"body=zz\nct=application/x-www-form-urlencoded\nauth=\nx-test=\nmethod=PUT\n","exit_code":0}
+{"id":"case-8","input":"http://127.0.0.1:99999/","args":[],"expected":"","exit_code":3}
+{"id":"case-9","input":"-d x=1&y=2 http://127.0.0.1:8791/echo","args":[],"expected":"body=x=1&y=2\nct=application/x-www-form-urlencoded\nauth=\nx-test=\nmethod=POST\n","exit_code":0}

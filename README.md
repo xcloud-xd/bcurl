@@ -48,6 +48,52 @@ python integration_server.py 8791
 bcurl.exe http://127.0.0.1:8791/hello
 ```
 
+## Verification (blood-anything differential)
+
+bcurl is also verified differentially against system curl with
+[blood-anything](https://github.com/agnogad/blood-anything) in stdio mode:
+each case is an argv line on stdin, and stdout + exit code must match the
+recorded system-curl oracle exactly.
+
+- 9 recorded cases (GET, POST `-d`, `-f` 404, `-L` redirect, `-u`,
+  scheme-less URL, PUT, bad port, multi-field `-d`), stable across
+  repeated oracle runs (`blood-anything record`).
+- `blood-anything diff`: 9/9 cases matched (stdout + exit code).
+- `canary`: 9/9 real answers accepted, 9/9 altered outputs and 9/9 altered
+  exit codes rejected (comparator is not vacuous).
+- `drift`: recording still matches the live oracle, 9/9.
+- `shadow`: 9/9 PASS.
+- `mutate`: inconclusive - the tool's text mutants do not compile under
+  Blood generics syntax, so no mutant kill-score is claimed.
+- `challenge`: 5/5 extra held-out cases matched (POST variant, 404
+  without `-f`, attached `-H`, `-w`, `-s`). Spaced `-H` values split by
+  the adapter expose a real divergence: bcurl takes one URL (second
+  positional exits 2), curl accepts multiple URLs.
+- `fuzz` (bounded, mutated argv): 27/50 matched. Mismatches are exit
+  codes on adversarial inputs (glued flags, non-ASCII URLs, hosts the
+  `http` package parser rejects with exit 3 where curl exits 6/7);
+  stdout matched in all 50. One class was fixed in bcurl: scheme-like
+  input (`p:`) no longer gets an `http://` prepend and exits 3 like curl.
+- `gate`: structural checks all pass (manifest, no unsafe, recording
+  provenance, `blood check`/`build`/`test`, replay 9/9), but the
+  differential verdict is FAIL - 9/16 held-out fresh inputs matched
+  (e.g. emoji in URL: curl exits 0, bcurl exits 3). See
+  `verification/REPORT.md`. This is a known parser-surface divergence,
+  not hidden.
+- `bench`: port 96.7 ms/run vs oracle adapter 282 ms/run (180 runs,
+  adapter overhead included, parity checked).
+
+Artifacts from the runs above live in `verification/` (adapters,
+recorded cases, shadow report, gate `REPORT.md` and JUnit XML).
+- FTP is out of scope (HTTP-only by design), locale/DNS-dependent cases
+  are excluded from the recorded set.
+
+Setup (from a workspace containing `blood-anything` and this repo):
+adapters wrap `curl.exe` and the built `bcurl.exe`, the local
+`integration_server.py` fixture runs on 127.0.0.1:8791, then
+`blood-anything bridge bcurl`, `record`, `build`, `diff`, `canary`,
+`drift`, `shadow`.
+
 ## Usage
 
 Flags: `-X/--request`, `-H/--header`, `-d/--data` (incl. `@file` and `@-`

@@ -51,6 +51,32 @@ pub fn usage() -> str {
     u
 }
 
+// True when url looks like `scheme:...` (colon before any '/', followed by
+// end or a non-digit) rather than `host:port`. Scheme-like input is left
+// alone so http.parse_url rejects it (curl exit 3); host:port still gets
+// the http:// prepend. Fuzz-discovered: `p:` must not become http://p:.
+pub fn scheme_like_colon(url: str) -> bool {
+    let colon: Option<u64> = find_opt(url, ":")
+    match colon {
+        Option.None => false,
+        Option.Some(c) => {
+            let slash: Option<u64> = find_opt(url, "/")
+            let before_slash: bool = match slash {
+                Option.None => true,
+                Option.Some(s) => c < s,
+            }
+            if !before_slash {
+                return false
+            }
+            if c + 1u64 >= url.len {
+                return true
+            }
+            let b: u8 = url.byte(c + 1u64)
+            b < 48u8 || b > 57u8
+        },
+    }
+}
+
 fn find_opt(s: str, needle: str) -> Option<u64> {
     try { Option.Some(s.find(needle)?) } catch { std.NotFound { .. } => Option.None }
 }
@@ -230,7 +256,7 @@ pub fn parse_args(args: Vec<str>) -> Option<Opts> {
             }
         }
     }
-    if cur.url_set && cur.url.len > 0u64 && find_opt(cur.url, "://") is .None {
+    if cur.url_set && cur.url.len > 0u64 && find_opt(cur.url, "://") is .None && !scheme_like_colon(cur.url) {
         cur.url = "http://${cur.url}"
     }
     if cur.head && cur.method == "" {

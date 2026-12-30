@@ -164,6 +164,17 @@ test "userinfo lifted into user" {
     assert p.url == "http://h/x"
 }
 
+test "scheme like colon not prepended" {
+    assert scheme_like_colon("p:")
+    assert scheme_like_colon("example.com:abc/x")
+    assert !scheme_like_colon("127.0.0.1:8791/x")
+    assert !scheme_like_colon("example.com/x")
+    let o: Opts = parse_args(["p:"]) ?? Opts {}
+    assert o.url == "p:"
+    let h: Opts = parse_args(["127.0.0.1:8791/hello"]) ?? Opts {}
+    assert h.url == "http://127.0.0.1:8791/hello"
+}
+
 test "stub client round trip" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_get("/hello", 200u16, "hi")

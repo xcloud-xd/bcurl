@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="blood-anything:bcurl" tests="11" failures="2" errors="0" skipped="0">
+  <testcase classname="blood-anything.bcurl" name="manifest"></testcase>
+  <testcase classname="blood-anything.bcurl" name="no_unsafe"></testcase>
+  <testcase classname="blood-anything.bcurl" name="cases"></testcase>
+  <testcase classname="blood-anything.bcurl" name="recording"><failure message="gate check failed">recording stale: original source tree changed since record (recorded 3 files sha256 05db52ee9ed8, now 4 files sha256 4b298d174ac6); re-run `blood-anything record bcurl` on the current source and cases</failure></testcase>
+  <testcase classname="blood-anything.bcurl" name="literals"></testcase>
+  <testcase classname="blood-anything.bcurl" name="compiler"></testcase>
+  <testcase classname="blood-anything.bcurl" name="blood_check"></testcase>
+  <testcase classname="blood-anything.bcurl" name="blood_build"></testcase>
+  <testcase classname="blood-anything.bcurl" name="replay"></testcase>
+  <testcase classname="blood-anything.bcurl" name="blood_tests"></testcase>
+  <testcase classname="blood-anything.bcurl" name="differential"><failure message="gate check failed">9/16 held-out inputs matched (seed 49821989712429057); input &quot;http://127.0.0.1:8791/hello🚀&quot; (group 4fbc7d26 [missing-output] at line 1 col 1: expected &quot;not found\\n&quot;, got &quot;&quot; near character 1): original exit 0 output &quot;not found\n&quot;, port exit 3 output &quot;&quot;</failure></testcase>
+</testsuite>
