@@ -1,0 +1,916 @@
+namespace bcurl
+
+// bcurl: a small curl clone on Blood's http.Client (ClientFetch transport).
+// Slice 1: -X -H -d/--data-raw -o -i -I -f -L -s -S -v -u -w --max-time --url
+
+pub struct Opts {
+    pub url: str = "",
+    pub url_set: bool = false,
+    pub method: str = "",
+    pub headers: Vec<str> = [],
+    pub datas: Vec<str> = [],
+    pub datas_raw: Vec<bool> = [],
+    pub output: str = "",
+    pub user: str = "",
+    pub write_out: str = "",
+    pub max_ms: u64 = 0u64,
+    pub include: bool = false,
+    pub silent: bool = false,
+    pub show_error: bool = false,
+    pub fail: bool = false,
+    pub location: bool = false,
+    pub verbose: bool = false,
+    pub head: bool = false,
+    pub help: bool = false,
+    pub version: bool = false,
+}
+
+pub fn usage() -> str {
+    let u: str = std.text.with_capacity(1024u64)
+    u.push("bcurl - a small curl clone (Blood http.Client)\n")
+    u.push("usage: bcurl [options] <url>\n")
+    u.push("  -X, --request <method>   HTTP method\n")
+    u.push("  -H, --header <h: v>       extra header (repeatable)\n")
+    u.push("  -d, --data <data|@file>  body data, implies POST (repeatable, joined with &)\n")
+    u.push("      --data-raw <data>    body data, literal (no @file)\n")
+    u.push("  -o, --output <file>      write body to file\n")
+    u.push("  -i, --include            include response headers in output\n")
+    u.push("  -I, --head               headers only (HEAD)\n")
+    u.push("  -f, --fail               fail with exit 22 on HTTP >= 400\n")
+    u.push("  -L, --location           follow redirects (max 50)\n")
+    u.push("  -s, --silent             silent mode\n")
+    u.push("  -S, --show-error         show errors even with -s\n")
+    u.push("  -v, --verbose            verbose to stderr (Authorization redacted)\n")
+    u.push("  -u, --user <user:pass>   HTTP Basic auth\n")
+    u.push("  -w, --write-out <fmt>    %{http_code} %{url_effective} %{size_download} %{method}\n")
+    u.push("      --max-time <secs>    total timeout in seconds (decimal ok)\n")
+    u.push("      --url <url>          URL (alternative to positional)\n")
+    u.push("  -h, --help               this text\n")
+    u.push("      --version            version\n")
+    u.push("note: plain http:// and private IPs allowed (curl parity); do not expose to untrusted URLs.\n")
+    u
+}
+
+fn find_opt(s: str, needle: str) -> Option<u64> {
+    try { Option.Some(s.find(needle)?) } catch { std.NotFound { .. } => Option.None }
+}
+
+fn is_value_short(c: u8) -> bool {
+    c == 88u8 || c == 72u8 || c == 100u8 || c == 111u8 || c == 117u8 || c == 119u8
+}
+
+fn err_exit(o: Opts, msg: str) -> u8 needs { std.sys.Stdio } {
+    if !o.silent || o.show_error {
+        std.sys.Stdio.eprintln(msg)
+    }
+    2u8
+}
+
+fn set_long_value(move o: Opts, name: str, val: str) -> Option<Opts> {
+    let oo: Opts = o
+    if name == "--request" {
+        oo.method = val.clone()
+    } else if name == "--header" {
+        oo.headers.push(val.clone())
+    } else if name == "--data" {
+        oo.datas.push(val.clone())
+        oo.datas_raw.push(false)
+    } else if name == "--data-raw" {
+        oo.datas.push(val.clone())
+        oo.datas_raw.push(true)
+    } else if name == "--output" {
+        oo.output = val.clone()
+    } else if name == "--user" {
+        oo.user = val.clone()
+    } else if name == "--write-out" {
+        oo.write_out = val.clone()
+    } else if name == "--url" {
+        if oo.url_set {
+            return Option.None
+        }
+        oo.url = val.clone()
+        oo.url_set = true
+    } else if name == "--max-time" {
+        let secs: f64 = try { std.num.parse_f64(val)? } catch { err => {
+            let _ = err
+            return Option.None
+        } }
+        if secs < 0.0 || secs != secs || secs > 1000000000.0 {
+            return Option.None
+        }
+        let ms: u64 = (secs * 1000.0).to_u64()
+        oo.max_ms = if secs > 0.0 && ms == 0u64 { 1u64 } else { ms }
+    } else {
+        return Option.None
+    }
+    Option.Some(oo)
+}
+
+// Pure arg parser. Returns None on usage error (caller prints usage, exit 2).
+// args excludes argv[0].
+pub fn parse_args(args: Vec<str>) -> Option<Opts> {
+    let o: Opts = Opts {}
+    let n: u64 = args.len()
+    let i: u64 = 0u64
+    let cur: Opts = o
+    while i < n {
+        let a: str = args[i].clone()
+        i += 1u64
+        if a == "--" {
+            while i < n {
+                if cur.url_set {
+                    return Option.None
+                }
+                cur.url = args[i].clone()
+                cur.url_set = true
+                i += 1u64
+            }
+            break
+        } else if a == "-h" || a == "--help" {
+            cur.help = true
+        } else if a == "--version" {
+            cur.version = true
+        } else if a == "-i" || a == "--include" {
+            cur.include = true
+        } else if a == "-f" || a == "--fail" {
+            cur.fail = true
+        } else if a == "-L" || a == "--location" {
+            cur.location = true
+        } else if a == "-s" || a == "--silent" {
+            cur.silent = true
+        } else if a == "-S" || a == "--show-error" {
+            cur.show_error = true
+        } else if a == "-v" || a == "--verbose" {
+            cur.verbose = true
+        } else if a == "-I" || a == "--head" {
+            cur.head = true
+            cur.include = true
+        } else if a == "-X" || a == "--request" || a == "-H" || a == "--header" || a == "-d" || a == "--data" || a == "--data-raw" || a == "-o" || a == "--output" || a == "-u" || a == "--user" || a == "-w" || a == "--write-out" || a == "--max-time" || a == "--url" {
+            if i >= n {
+                return Option.None
+            }
+            let canon: str = if a == "-X" { "--request" } else if a == "-H" { "--header" } else if a == "-d" { "--data" } else if a == "-o" { "--output" } else if a == "-u" { "--user" } else if a == "-w" { "--write-out" } else { a }
+            cur = set_long_value(move cur, canon, args[i].clone()) ?? return Option.None
+            i += 1u64
+        } else if a.starts_with("--") {
+            let eq: Option<u64> = find_opt(a, "=")
+            if eq is .Some(p) {
+                cur = set_long_value(move cur, a[0u64..p].clone(), a[p + 1u64..a.len].clone()) ?? return Option.None
+            } else {
+                return Option.None
+            }
+        } else if a.starts_with("-") && a.len > 1u64 {
+            let j: u64 = 1u64
+            while j < a.len {
+                let c: u8 = a.byte(j)
+                if c == 105u8 {
+                    cur.include = true
+                } else if c == 102u8 {
+                    cur.fail = true
+                } else if c == 76u8 {
+                    cur.location = true
+                } else if c == 115u8 {
+                    cur.silent = true
+                } else if c == 83u8 {
+                    cur.show_error = true
+                } else if c == 118u8 {
+                    cur.verbose = true
+                } else if c == 73u8 {
+                    cur.head = true
+                    cur.include = true
+                } else if c == 104u8 {
+                    cur.help = true
+                } else if is_value_short(c) {
+                    let val: str = if j + 1u64 < a.len { a[j + 1u64..a.len] } else {
+                        if i >= n {
+                            return Option.None
+                        }
+                        let v: str = args[i]
+                        i += 1u64
+                        v
+                    }
+                    let canon: str = if c == 88u8 { "--request" } else if c == 72u8 { "--header" } else if c == 100u8 { "--data" } else if c == 111u8 { "--output" } else if c == 117u8 { "--user" } else { "--write-out" }
+                    cur = set_long_value(move cur, canon, val.clone()) ?? return Option.None
+                    j = a.len
+                } else {
+                    return Option.None
+                }
+                j += 1u64
+            }
+        } else {
+            if cur.url_set {
+                return Option.None
+            }
+            cur.url = a.clone()
+            cur.url_set = true
+        }
+    }
+    // http pkg rejects userinfo in URLs; lift user:pass@ into --user (curl parity).
+    if cur.url_set && cur.url.len > 0u64 {
+        let sep: Option<u64> = find_opt(cur.url, "://")
+        if sep is .Some(p) {
+            let start: u64 = p + 3u64
+            let i: u64 = start
+            let at: u64 = cur.url.len
+            while i < cur.url.len {
+                let c: u8 = cur.url.byte(i)
+                if c == 64u8 {
+                    at = i
+                }
+                if c == 47u8 || c == 63u8 || c == 35u8 {
+                    break
+                }
+                i += 1u64
+            }
+            if at < cur.url.len {
+                if cur.user.len == 0u64 {
+                    cur.user = cur.url[start..at].clone()
+                }
+                cur.url = "${cur.url[0u64..start]}${cur.url[at + 1u64..cur.url.len]}"
+            }
+        }
+    }
+    if cur.url_set && cur.url.len > 0u64 && find_opt(cur.url, "://") is .None {
+        cur.url = "http://${cur.url}"
+    }
+    if cur.head && cur.method == "" {
+        cur.method = "HEAD"
+    }
+    if cur.method == "" && cur.datas.len() > 0u64 {
+        cur.method = "POST"
+    }
+    if cur.method == "" {
+        cur.method = "GET"
+    }
+    Option.Some(cur)
+}
+
+fn upper_str(s: str) -> str {
+    let bs: Vec<u8> = str_to_bytes(s)
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let b: u8 = bs[i]
+        if b >= 97u8 && b <= 122u8 {
+            bs[i] = b - 32u8
+        }
+        i += 1u64
+    }
+    std.text.from_utf8_slice(bs.view_of()) ?? s
+}
+
+pub fn method_from_str(s: str) -> Option<http.Method> {
+    match upper_str(s) {
+        "GET" => Option.Some(http.Method.Get),
+        "POST" => Option.Some(http.Method.Post),
+        "PUT" => Option.Some(http.Method.Put),
+        "PATCH" => Option.Some(http.Method.Patch),
+        "DELETE" => Option.Some(http.Method.Delete),
+        "HEAD" => Option.Some(http.Method.Head),
+        "OPTIONS" => Option.Some(http.Method.Options),
+        "TRACE" => Option.Some(http.Method.Trace),
+        "CONNECT" => Option.Some(http.Method.Connect),
+        "QUERY" => Option.Some(http.Method.Query),
+        _ => Option.None,
+    }
+}
+
+pub fn method_name(m: http.Method) -> str {
+    match m {
+        http.Method.Get => "GET",
+        http.Method.Post => "POST",
+        http.Method.Put => "PUT",
+        http.Method.Patch => "PATCH",
+        http.Method.Delete => "DELETE",
+        http.Method.Head => "HEAD",
+        http.Method.Options => "OPTIONS",
+        http.Method.Trace => "TRACE",
+        http.Method.Connect => "CONNECT",
+        http.Method.Query => "QUERY",
+    }
+}
+
+fn str_to_bytes(s: str) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < s.len {
+        v.push(s.byte(i))
+        i += 1u64
+    }
+    v
+}
+
+pub fn format_write_out(fmt: str, status: u16, url_eff: str, size: u64, method: str) -> str {
+    let out: str = std.text.with_capacity(fmt.len + 32u64)
+    let i: u64 = 0u64
+    while i < fmt.len {
+        if fmt.byte(i) == 37u8 && i + 1u64 < fmt.len && fmt.byte(i + 1u64) == 123u8 {
+            let j: u64 = i + 2u64
+            while j < fmt.len && fmt.byte(j) != 125u8 {
+                j += 1u64
+            }
+            if j >= fmt.len {
+                out.push("%{")
+                i += 2u64
+            } else {
+                let key: str = fmt[i + 2u64..j]
+                if key == "http_code" {
+                    if status == 0u16 {
+                        out.push("000")
+                    } else {
+                        out.push("$status")
+                    }
+                } else if key == "url_effective" {
+                    out.push(url_eff)
+                } else if key == "size_download" {
+                    out.push("$size")
+                } else if key == "method" {
+                    out.push(method)
+                } else {
+                    out.push("%{")
+                    out.push(key)
+                    out.push("}")
+                }
+                i = j + 1u64
+            }
+        } else if fmt.byte(i) == 92u8 && i + 1u64 < fmt.len && fmt.byte(i + 1u64) == 110u8 {
+            out.push("\n")
+            i += 2u64
+        } else if fmt.byte(i) == 92u8 && i + 1u64 < fmt.len && fmt.byte(i + 1u64) == 116u8 {
+            out.push("\t")
+            i += 2u64
+        } else if fmt.byte(i) == 92u8 && i + 1u64 < fmt.len && fmt.byte(i + 1u64) == 114u8 {
+            out.push("\r")
+            i += 2u64
+        } else if fmt.byte(i) == 37u8 && i + 1u64 < fmt.len && fmt.byte(i + 1u64) == 37u8 {
+            out.push("%")
+            i += 2u64
+        } else {
+            let nb: u8 = fmt.byte(i)
+            let adv: u64 = if nb < 128u8 { 1u64 } else if nb >= 240u8 { 4u64 } else if nb >= 224u8 { 3u64 } else if nb >= 192u8 { 2u64 } else { 1u64 }
+            let take: u64 = if i + adv <= fmt.len { adv } else { fmt.len - i }
+            out.push(fmt[i..i + take])
+            i += take
+        }
+    }
+    out
+}
+
+fn client_error_code(e: http.ClientError) -> u8 {
+    match e {
+        http.ClientError.Request { kind, .. } => match kind {
+            http.RequestError.InvalidUrl { detail } => {
+                let _ = detail
+                3u8
+            },
+            http.RequestError.InvalidHeader { err } => {
+                let _ = err
+                2u8
+            },
+            http.RequestError.BadRedirect { detail } => {
+                let _ = detail
+                3u8
+            },
+            http.RequestError.TooManyRedirects { max } => {
+                let _ = max
+                47u8
+            },
+            http.RequestError.Timeout { phase } => {
+                let _ = phase
+                28u8
+            },
+            http.RequestError.Dns { host, detail } => {
+                let _ = host
+                let _ = detail
+                6u8
+            },
+            http.RequestError.Connect { detail } => {
+                let _ = detail
+                7u8
+            },
+            http.RequestError.Tls { kind, detail } => {
+                let _ = kind
+                let _ = detail
+                35u8
+            },
+            http.RequestError.Insecure => 1u8,
+            http.RequestError.PrivateAddress { host, addr } => {
+                let _ = host
+                let _ = addr
+                1u8
+            },
+            http.RequestError.Downgrade { target } => {
+                let _ = target
+                1u8
+            },
+            http.RequestError.Cancelled => 1u8,
+            http.RequestError.Transport { detail } => {
+                let _ = detail
+                1u8
+            },
+            http.RequestError.BodyRead { detail } => {
+                let _ = detail
+                1u8
+            },
+        },
+        http.ClientError.Response { .. } => 1u8,
+    }
+}
+
+fn client_error_text(e: http.ClientError) -> str {
+    match e {
+        http.ClientError.Request { method, url, kind } => match kind {
+            http.RequestError.InvalidUrl { detail } => "bcurl: (3) bad URL: $detail (${redact_url(url)}, $method)",
+            http.RequestError.Timeout { phase } => "bcurl: (28) timeout ($phase, ${redact_url(url)})",
+            http.RequestError.TooManyRedirects { max } => "bcurl: (47) too many redirects ($max, ${redact_url(url)})",
+            http.RequestError.Dns { host, detail } => "bcurl: (6) could not resolve host: $host ($detail)",
+            http.RequestError.Connect { detail } => "bcurl: (7) failed to connect: $detail (${redact_url(url)})",
+            http.RequestError.Tls { kind, detail } => "bcurl: (35) TLS error ($kind: $detail, ${redact_url(url)})",
+            http.RequestError.InvalidHeader { err } => "bcurl: (2) bad header ($err, ${redact_url(url)})",
+            http.RequestError.BadRedirect { detail } => "bcurl: (3) bad redirect: $detail (${redact_url(url)})",
+            http.RequestError.Insecure => "bcurl: (1) refusing insecure request (${redact_url(url)})",
+            http.RequestError.PrivateAddress { host, addr } => "bcurl: (1) private address $addr for $host",
+            _ => "bcurl: (1) request failed (${redact_url(url)})",
+        },
+        http.ClientError.Response { status, url, .. } => "bcurl: (1) HTTP $status (${redact_url(url)})",
+    }
+}
+
+fn eq_ci(a: str, b: str) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len {
+        let x: u8 = a.byte(i)
+        let y: u8 = b.byte(i)
+        if x >= 65u8 && x <= 90u8 {
+            x += 32u8
+        }
+        if y >= 65u8 && y <= 90u8 {
+            y += 32u8
+        }
+        if x != y {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+fn lower_str(s: str) -> str {
+    let bs: Vec<u8> = str_to_bytes(s)
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let b: u8 = bs[i]
+        if b >= 65u8 && b <= 90u8 {
+            bs[i] = b + 32u8
+        }
+        i += 1u64
+    }
+    std.text.from_utf8_slice(bs.view_of()) ?? s
+}
+
+fn contains_lower(name: str, needle: str) -> bool {
+    find_opt(lower_str(name), needle) is .Some(_)
+}
+
+pub fn trim_spaces(s: str) -> str {
+    let start: u64 = 0u64
+    while start < s.len && (s.byte(start) == 32u8 || s.byte(start) == 9u8) {
+        start += 1u64
+    }
+    let end: u64 = s.len
+    while end > start && (s.byte(end - 1u64) == 32u8 || s.byte(end - 1u64) == 9u8) {
+        end -= 1u64
+    }
+    s[start..end]
+}
+
+// URL safe to echo: userinfo password becomes *** (user:pass@host -> user:***@host).
+pub fn redact_url(url: str) -> str {
+    let sep: Option<u64> = find_opt(url, "://")
+    match sep {
+        Option.None => url.clone(),
+        Option.Some(p) => {
+            let auth_start: u64 = p + 3u64
+            let i: u64 = auth_start
+            let at: u64 = url.len
+            while i < url.len {
+                let c: u8 = url.byte(i)
+                if c == 64u8 {
+                    at = i
+                }
+                if c == 47u8 || c == 63u8 || c == 35u8 {
+                    break
+                }
+                i += 1u64
+            }
+            if at >= url.len {
+                return url.clone()
+            }
+            let userinfo: str = url[auth_start..at]
+            let colon: Option<u64> = find_opt(userinfo, ":")
+            match colon {
+                Option.None => url.clone(),
+                Option.Some(c) => {
+                    let out: str = std.text.with_capacity(url.len + 3u64)
+                    out.push(url[0u64..auth_start])
+                    out.push(userinfo[0u64..c])
+                    out.push(":***@")
+                    out.push(url[at + 1u64..url.len])
+                    out
+                },
+            }
+        },
+    }
+}
+
+// Header line safe to echo: sensitive values are redacted.
+fn redact_header_line(h: str) -> str {
+    let colon: Option<u64> = find_opt(h, ":")
+    match colon {
+        Option.Some(p) => {
+            let name: str = trim_spaces(h[0u64..p])
+            let sensitive: bool = eq_ci(name, "authorization") || eq_ci(name, "cookie") || eq_ci(name, "proxy-authorization") || contains_lower(name, "token") || contains_lower(name, "apikey") || contains_lower(name, "api-key") || contains_lower(name, "secret") || contains_lower(name, "password")
+            if sensitive {
+                let out: str = std.text.with_capacity(name.len + 6u64)
+                out.push(name)
+                out.push(": ***")
+                out
+            } else {
+                h
+            }
+        },
+        Option.None => h,
+    }
+}
+
+fn reason_phrase(status: u16) -> str {
+    match status {
+        100u16 => "Continue",
+        101u16 => "Switching Protocols",
+        200u16 => "OK",
+        201u16 => "Created",
+        202u16 => "Accepted",
+        204u16 => "No Content",
+        206u16 => "Partial Content",
+        301u16 => "Moved Permanently",
+        302u16 => "Found",
+        303u16 => "See Other",
+        304u16 => "Not Modified",
+        307u16 => "Temporary Redirect",
+        308u16 => "Permanent Redirect",
+        400u16 => "Bad Request",
+        401u16 => "Unauthorized",
+        403u16 => "Forbidden",
+        404u16 => "Not Found",
+        405u16 => "Method Not Allowed",
+        408u16 => "Request Timeout",
+        409u16 => "Conflict",
+        410u16 => "Gone",
+        411u16 => "Length Required",
+        413u16 => "Payload Too Large",
+        414u16 => "URI Too Long",
+        415u16 => "Unsupported Media Type",
+        416u16 => "Range Not Satisfiable",
+        418u16 => "I'm a teapot",
+        422u16 => "Unprocessable Entity",
+        425u16 => "Too Early",
+        429u16 => "Too Many Requests",
+        500u16 => "Internal Server Error",
+        501u16 => "Not Implemented",
+        502u16 => "Bad Gateway",
+        503u16 => "Service Unavailable",
+        504u16 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
+fn has_header_named(headers: Vec<str>, want: str) -> bool {
+    let i: u64 = 0u64
+    while i < headers.len() {
+        let h: str = headers[i]
+        let colon: Option<u64> = find_opt(h, ":")
+        if colon is .Some(p) {
+            if eq_ci(trim_spaces(h[0u64..p]), want) {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn emit_error_write_out(o: Opts) needs { std.sys.Stdio } {
+    if o.write_out.len > 0u64 {
+        let wt: str = format_write_out(o.write_out, 0u16, redact_url(o.url), 0u64, upper_str(o.method))
+        try { std.sys.Stdio.write_out(wt)? } catch { err => {
+            let _ = err
+        } }
+    }
+}
+
+fn do_req(o: Opts) -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio } {
+    let meth: http.Method = method_from_str(o.method) ?? return err_exit(o, "bcurl: unsupported method: ${o.method}")
+    // validate headers before touching data files (usage error 2 beats read error 26)
+    let vh: u64 = 0u64
+    while vh < o.headers.len() {
+        let h: str = o.headers[vh]
+        let colon: Option<u64> = find_opt(h, ":")
+        match colon {
+            Option.Some(p) => {
+                if trim_spaces(h[0u64..p]).len == 0u64 {
+                    return err_exit(o, "bcurl: bad header: ${redact_header_line(h)}")
+                }
+            },
+            Option.None => {
+                return err_exit(o, "bcurl: bad header (want 'Name: value'): ${redact_header_line(h)}")
+            },
+        }
+        vh += 1u64
+    }
+    let body: Vec<u8> = []
+    let first: bool = true
+    let di: u64 = 0u64
+    while di < o.datas.len() {
+        let item: str = o.datas[di]
+        let is_raw: bool = o.datas_raw[di]
+        if !first {
+            body.push(38u8)
+        }
+        first = false
+        if !is_raw && item == "@" {
+            if !o.silent || o.show_error {
+                std.sys.Stdio.eprintln("bcurl: (26) could not read data file: -")
+            }
+            return 26u8
+        } else if !is_raw && item.starts_with("@") && item.len > 1u64 {
+            let path: str = item[1u64..item.len]
+            let data: Vec<u8> = []
+            if path == "-" {
+                let b: std.bytes.Bytes = try { std.sys.Stdio.read_all_bytes(16777216u64)? } catch { err => {
+                    let _ = err
+                    if !o.silent || o.show_error {
+                        std.sys.Stdio.eprintln("bcurl: (26) could not read data from stdin")
+                    }
+                    return 26u8
+                } }
+                data.push_bytes(b.view_of())
+            } else {
+                data = try { std.sys.Fs.read(path)? } catch { err => {
+                    let _ = err
+                    if !o.silent || o.show_error {
+                        std.sys.Stdio.eprintln("bcurl: (26) could not read data file: $path")
+                    }
+                    return 26u8
+                } }
+            }
+            // curl --data @file strips CR/LF (unlike --data-binary)
+            let fi: u64 = 0u64
+            while fi < data.len() {
+                let fb: u8 = data[fi]
+                if fb != 10u8 && fb != 13u8 {
+                    body.push(fb)
+                }
+                fi += 1u64
+            }
+        } else {
+            body.push_bytes(str_to_bytes(item).view_of())
+        }
+        di += 1u64
+    }
+
+    let req: http.ClientRequest = http.ClientRequest.new(meth, o.url)
+    let hi: u64 = 0u64
+    while hi < o.headers.len() {
+        let h: str = o.headers[hi]
+        let colon: Option<u64> = find_opt(h, ":")
+        match colon {
+            Option.Some(p) => {
+                let name: str = trim_spaces(h[0u64..p])
+                let val: str = trim_spaces(h[p + 1u64..h.len])
+                if name.len == 0u64 {
+                    return err_exit(o, "bcurl: bad header: ${redact_header_line(h)}")
+                }
+                req = try { req.with_added_header(name.clone(), val.clone())? } catch { err => {
+                    let _ = err
+                    if !o.silent || o.show_error {
+                        std.sys.Stdio.eprintln("bcurl: bad header: ${redact_header_line(h)}")
+                    }
+                    return 2u8
+                } }
+            },
+            Option.None => {
+                return err_exit(o, "bcurl: bad header (want 'Name: value'): ${redact_header_line(h)}")
+            },
+        }
+        hi += 1u64
+    }
+    if o.user.len > 0u64 {
+        let cred: str = if find_opt(o.user, ":") is .None { "${o.user}:" } else { o.user }
+        let tok: str = std.enc.base64_str(str_to_bytes(cred).view_of(), std.enc.Base64.Standard)
+        req = try { req.with_header("Authorization", "Basic $tok")? } catch { err => {
+            let _ = err
+            return err_exit(o, "bcurl: bad --user value")
+        } }
+    }
+    if body.len() > 0u64 || o.datas.len() > 0u64 {
+        req = req.with_bytes_body(move body)
+        if o.datas.len() > 0u64 && !has_header_named(o.headers, "Content-Type") {
+            req = try { req.clone().with_header("Content-Type", "application/x-www-form-urlencoded")? } catch { err => {
+                let _ = err
+                req.clone()
+            } }
+        }
+    }
+    if o.max_ms > 0u64 {
+        req = req.with_timeout(http.ClientTimeout {
+            connect_ms: o.max_ms,
+            headers_ms: o.max_ms,
+            total_ms: o.max_ms,
+            idle_ms: o.max_ms,
+        })
+    }
+    if o.verbose {
+        std.sys.Stdio.eprintln("> ${method_name(meth)} ${redact_url(o.url)}")
+        let vi: u64 = 0u64
+        while vi < o.headers.len() {
+            std.sys.Stdio.eprintln("> ${redact_header_line(o.headers[vi])}")
+            vi += 1u64
+        }
+    }
+
+    let resp: http.ClientResponse = if o.location {
+        try { http.execute_with_redirects(req, http.RedirectConfig { max_redirects: 50u32, strip_sensitive_cross_origin: true, allow_https_downgrade: false })? } catch { err => {
+            if !o.silent || o.show_error {
+                std.sys.Stdio.eprintln(client_error_text(err))
+            }
+            emit_error_write_out(o.clone())
+            return client_error_code(err)
+        } }
+    } else {
+        try { http.Client.execute(req)? } catch { err => {
+            if !o.silent || o.show_error {
+                std.sys.Stdio.eprintln(client_error_text(err))
+            }
+            emit_error_write_out(o.clone())
+            return client_error_code(err)
+        } }
+    }
+
+    let status: u16 = resp.status
+    let eff_url: str = redact_url(if resp.url.len > 0u64 { resp.url } else { o.url })
+    let size: u64 = resp.body.len()
+    let failed: bool = o.fail && status >= 400u16
+
+    if o.verbose {
+        std.sys.Stdio.eprintln("< HTTP $status")
+        let entries: [http.ClientHeader] = resp.headers.entries()
+        let ei: u64 = 0u64
+        while ei < entries.len() {
+            let en: std.bytes.Bytes = std.bytes.Bytes.new()
+            en.push_bytes(entries[ei].value.view_of())
+            let val: str = std.bytes.to_str(en.view_of()) ?? ""
+            std.sys.Stdio.eprintln("< ${redact_header_line("${entries[ei].name}: $val")}")
+            ei += 1u64
+        }
+    }
+
+    let code: u8 = 0u8
+    if failed {
+        code = 22u8
+    }
+
+    if !failed {
+        if o.include {
+            let head: str = std.text.with_capacity(128u64)
+            let reason: str = reason_phrase(status)
+            if reason.len > 0u64 {
+                head.push("HTTP/1.1 $status $reason\r\n")
+            } else {
+                head.push("HTTP/1.1 $status \r\n")
+            }
+            let entries: [http.ClientHeader] = resp.headers.entries()
+            let ei: u64 = 0u64
+            while ei < entries.len() {
+                let en: std.bytes.Bytes = std.bytes.Bytes.new()
+                en.push_bytes(entries[ei].value.view_of())
+                let val: str = std.bytes.to_str(en.view_of()) ?? ""
+                head.push("${entries[ei].name}: $val\r\n")
+                ei += 1u64
+            }
+            head.push("\r\n")
+            if o.output.len > 0u64 {
+                let all: Vec<u8> = []
+                all.push_bytes(str_to_bytes(head).view_of())
+                if !o.head {
+                    all.push_bytes(resp.body.view_of())
+                }
+                try { std.sys.Fs.write(o.output, all)? } catch { err => {
+                    let _ = err
+                    if !o.silent || o.show_error {
+                        std.sys.Stdio.eprintln("bcurl: (23) could not write output")
+                    }
+                    return 23u8
+                } }
+            } else {
+                try { std.sys.Stdio.write_out(head)? } catch { err => {
+                    let _ = err
+                    return 23u8
+                } }
+                if !o.head {
+                    try { std.sys.Stdio.write_out(resp.body.view_of())? } catch { err => {
+                        let _ = err
+                        return 23u8
+                    } }
+                }
+            }
+        } else if o.output.len > 0u64 {
+            try { std.sys.Fs.write(o.output, resp.body)? } catch { err => {
+                let _ = err
+                if !o.silent || o.show_error {
+                    std.sys.Stdio.eprintln("bcurl: (23) could not write output")
+                }
+                return 23u8
+            } }
+        } else {
+            try { std.sys.Stdio.write_out(resp.body.view_of())? } catch { err => {
+                let _ = err
+                return 23u8
+            } }
+        }
+    }
+
+    if failed && o.output.len > 0u64 {
+        try { std.sys.Fs.write(o.output, [])? } catch { err => {
+            let _ = err
+            return 23u8
+        } }
+    }
+
+    if o.write_out.len > 0u64 {
+        let wtext: str = format_write_out(o.write_out, status, eff_url, size, method_name(resp.method))
+        try { std.sys.Stdio.write_out(wtext)? } catch { err => {
+            let _ = err
+            return 23u8
+        } }
+    }
+
+    if failed && (!o.silent || o.show_error) {
+        std.sys.Stdio.eprintln("bcurl: (22) HTTP $status")
+    }
+    code
+}
+
+fn run_app() -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let all: Vec<str> = std.os.args()
+    let args: Vec<str> = []
+    let i: u64 = 0u64
+    while i < all.len() {
+        args.push(all[i].clone())
+        i += 1u64
+    }
+    let parsed: Option<Opts> = parse_args(args)
+    match parsed {
+        Option.None => {
+            std.sys.Stdio.eprintln(usage())
+            2u8
+        },
+        Option.Some(o) => {
+            if o.help {
+                let _w: u8 = try { std.sys.Stdio.write_out(usage())?; 0u8 } catch { err => {
+                    let _ = err
+                    0u8
+                } }
+                let _ = _w
+                0u8
+            } else if o.version {
+                let _w: u8 = try { std.sys.Stdio.write_out("bcurl 0.1.0 (Blood http.Client)\n")?; 0u8 } catch { err => {
+                    let _ = err
+                    0u8
+                } }
+                let _ = _w
+                0u8
+            } else if o.url.len == 0u64 && !o.url_set {
+                std.sys.Stdio.eprintln(usage())
+                2u8
+            } else {
+                let url_ok: bool = try { http.parse_url(o.url)?; true } catch { err => {
+                    let _ = err
+                    if !o.silent || o.show_error {
+                        std.sys.Stdio.eprintln("bcurl: (3) bad URL: ${redact_url(o.url)}")
+                    }
+                    false
+                } }
+                if url_ok { do_req(o) } else { 3u8 }
+            }
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    let cfg: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(cfg) } {
+        run_app()
+    }
+}

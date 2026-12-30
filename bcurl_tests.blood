@@ -1,0 +1,174 @@
+namespace bcurl
+
+test "parse minimal get" {
+    let o: Opts = parse_args(["http://127.0.0.1:9/x"]) ?? Opts {}
+    assert o.url == "http://127.0.0.1:9/x"
+    assert o.method == "GET"
+}
+
+test "parse data implies post and joins" {
+    let o: Opts = parse_args(["-d", "a=1", "-d", "b=2", "http://h/"]) ?? Opts {}
+    assert o.method == "POST"
+    assert o.datas.len() == 2u64
+}
+
+test "parse bundles and attached values" {
+    let o: Opts = parse_args(["-sSL", "-XPUT", "-o/out.txt", "http://h/"]) ?? Opts {}
+    assert o.silent
+    assert o.location
+    assert o.method == "PUT"
+    assert o.output == "/out.txt"
+}
+
+test "parse rejects second url and unknown flag" {
+    assert parse_args(["http://a/", "http://b/"]) is .None
+    assert parse_args(["--nope", "http://a/"]) is .None
+    assert parse_args(["-H"]) is .None
+}
+
+test "method map" {
+    assert method_from_str("GET") is .Some(http.Method.Get)
+    assert method_from_str("WAT") is .None
+    assert method_name(http.Method.Post) == "POST"
+}
+
+test "write out formats" {
+    let s: str = format_write_out("%{http_code} %{url_effective} %{size_download}\\n", 200u16, "http://h/x", 42u64, "GET")
+    assert s == "200 http://h/x 42\n"
+}
+
+test "redacts authorization header echo" {
+    assert redact_header_line("Authorization: Bearer secret") == "Authorization: ***"
+    assert redact_header_line("authorization: Basic abc") == "authorization: ***"
+    assert redact_header_line("Cookie: session=abc") == "Cookie: ***"
+    assert redact_header_line("X-Api-Key: abc") == "X-Api-Key: ***"
+    assert redact_header_line("X-Test: secret") == "X-Test: secret"
+}
+
+test "parse long equals and spaced forms" {
+    let o: Opts = parse_args(["--request=PUT", "--header=X-A: 1", "--data=hello", "--output=/tmp/x", "--max-time=2.5", "http://h/"]) ?? Opts {}
+    assert o.method == "PUT"
+    assert o.headers.len() == 1u64
+    assert o.headers[0] == "X-A: 1"
+    assert o.datas.len() == 1u64
+    assert o.datas[0] == "hello"
+    assert o.output == "/tmp/x"
+    assert o.max_ms == 2500u64
+    let p: Opts = parse_args(["--request", "DELETE", "--user", "u:p", "http://h/"]) ?? Opts {}
+    assert p.method == "DELETE"
+    assert p.user == "u:p"
+}
+
+test "parse bundle mid value and unknown" {
+    let o: Opts = parse_args(["-sSXPUT", "http://h/"]) ?? Opts {}
+    assert o.method == "PUT"
+    assert o.show_error
+    assert parse_args(["-sZ", "http://h/"]) is .None
+    assert parse_args(["-k", "http://h/"]) is .None
+}
+
+test "parse empty data and dashdash terminator" {
+    let o: Opts = parse_args(["-d", "", "--", "http://h/"]) ?? Opts {}
+    assert o.method == "POST"
+    assert o.datas.len() == 1u64
+    assert o.datas[0] == ""
+    assert o.url == "http://h/"
+}
+
+test "parse url conflicts and max time validation" {
+    assert parse_args(["--url", "http://a/", "http://b/"]) is .None
+    assert parse_args(["--url=http://a/", "--url=http://b/"]) is .None
+    assert parse_args(["--max-time", "abc", "http://h/"]) is .None
+    assert parse_args(["--max-time", "-1", "http://h/"]) is .None
+    let z: Opts = parse_args(["--max-time", "0", "http://h/"]) ?? Opts {}
+    assert z.max_ms == 0u64
+}
+
+test "explicit method beats data and lowercase normalized" {
+    let o: Opts = parse_args(["-X", "PATCH", "-d", "x=1", "http://h/"]) ?? Opts {}
+    assert o.method == "PATCH"
+    assert method_from_str("get") is .Some(http.Method.Get)
+    assert method_from_str("poSt") is .Some(http.Method.Post)
+}
+
+test "head flag parse" {
+    let o: Opts = parse_args(["-I", "http://h/"]) ?? Opts {}
+    assert o.head
+    assert o.method == "HEAD"
+}
+
+test "write out edges" {
+    assert format_write_out("%{method}", 200u16, "http://h/", 1u64, "POST") == "POST"
+    assert format_write_out("%{bogus}", 200u16, "http://h/", 1u64, "GET") == "%{bogus}"
+    assert format_write_out("%{http_code", 200u16, "http://h/", 1u64, "GET") == "%{http_code"
+    assert format_write_out("a\\tb", 200u16, "http://h/", 1u64, "GET") == "a\tb"
+}
+
+test "reason phrases" {
+    assert reason_phrase(200u16) == "OK"
+    assert reason_phrase(404u16) == "Not Found"
+    assert reason_phrase(599u16) == ""
+}
+
+test "redact url userinfo" {
+    assert redact_url("http://user:pass@127.0.0.1:9/x?q=1") == "http://user:***@127.0.0.1:9/x?q=1"
+    assert redact_url("https://user@h/") == "https://user@h/"
+    assert redact_url("http://h/p@th") == "http://h/p@th"
+    assert redact_url("http://h/") == "http://h/"
+    assert redact_url("noscheme") == "noscheme"
+}
+
+test "trim and header detect" {
+    assert trim_spaces("  ab \t") == "ab"
+    assert trim_spaces("\t x") == "x"
+    assert has_header_named(["  Content-Type : text/plain"], "Content-Type")
+    assert has_header_named(["content-type: x"], "Content-Type")
+    assert !has_header_named(["X-A: 1"], "Content-Type")
+}
+
+test "schemeless url gets http prefix" {
+    let o: Opts = parse_args(["127.0.0.1:9/x"]) ?? Opts {}
+    assert o.url == "http://127.0.0.1:9/x"
+    let p: Opts = parse_args(["--url=example.com/y"]) ?? Opts {}
+    assert p.url == "http://example.com/y"
+}
+
+test "empty positional url is set" {
+    let o: Opts = parse_args([""]) ?? Opts {}
+    assert o.url_set
+    assert o.url == ""
+    assert parse_args(["", "http://b/"]) is .None
+}
+
+test "write out percent and cr escapes" {
+    assert format_write_out("100%% %{http_code}", 201u16, "http://h/", 1u64, "GET") == "100% 201"
+    assert format_write_out("a\\rb", 200u16, "http://h/", 1u64, "GET") == "a\rb"
+}
+
+test "max time rejects inf and nan" {
+    assert parse_args(["--max-time", "inf", "http://h/"]) is .None
+    assert parse_args(["--max-time=inf", "http://h/"]) is .None
+    assert parse_args(["--max-time", "nan", "http://h/"]) is .None
+}
+
+test "write out error code is 000" {
+    assert format_write_out("%{http_code}", 0u16, "http://h/", 0u64, "GET") == "000"
+}
+
+test "userinfo lifted into user" {
+    let o: Opts = parse_args(["http://user:pass@127.0.0.1:9/x"]) ?? Opts {}
+    assert o.url == "http://127.0.0.1:9/x"
+    assert o.user == "user:pass"
+    let p: Opts = parse_args(["-u", "a:b", "http://user:pass@h/x"]) ?? Opts {}
+    assert p.user == "a:b"
+    assert p.url == "http://h/x"
+}
+
+test "stub client round trip" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/hello", 200u16, "hi")
+        let r: http.ClientResponse = http.Client.get("http://stub/hello")?
+        assert r.status == 200u16
+        assert r.body.len() == 2u64
+    }
+}
